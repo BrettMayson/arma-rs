@@ -44,22 +44,6 @@ where
 }
 
 #[doc(hidden)]
-/// Execute a command
-pub trait Executor: 'static {
-    /// # Safety
-    /// This function is unsafe because it interacts with the C API.
-    unsafe fn call(
-        &self,
-        context: Context,
-        acm: &ArmaContextManager,
-        output: *mut libc::c_char,
-        size: libc::size_t,
-        args: Option<*mut *mut i8>,
-        count: Option<libc::c_int>,
-    );
-}
-
-#[doc(hidden)]
 /// A factory for creating a command handler.
 /// Creates a handler from any function that optionally takes a context and up to 12 arguments.
 /// The arguments must implement `FromArma`
@@ -80,9 +64,9 @@ pub trait Factory<A, R> {
 
 macro_rules! execute {
     ($s:ident, $c:expr, $count:expr, $output:expr, $size:expr, $args:expr, ($( $vars:ident )*), ($( $param:ident, )*)) => {{
-        let count = $count.unwrap_or_else(|| 0);
+        let count = $count.unwrap_or(0);
         if count != $c {
-            return format!("2{}", count).parse::<libc::c_int>().unwrap();
+            return error_code(2, count);
         }
         if $c == 0 {
             unsafe { handle_output_and_return(
@@ -103,7 +87,7 @@ macro_rules! execute {
                             c += 1;
                             val
                         } else {
-                            return format!("3{}", c).parse::<libc::c_int>().unwrap()
+                            return error_code(3, c)
                         },
                     )*)
                 },
@@ -115,24 +99,6 @@ macro_rules! execute {
 }
 
 macro_rules! factory_tuple ({ $c: expr, $($param:ident)* } => {
-    impl<$($param,)* ER> Executor for dyn Factory<($($param,)*), ER>
-    where
-        ER: 'static,
-        $($param: FromArma + 'static,)*
-    {
-        unsafe fn call(
-            &self,
-            context: Context,
-            acm: &ArmaContextManager,
-            output: *mut libc::c_char,
-            size: libc::size_t,
-            args: Option<*mut *mut i8>,
-            count: Option<libc::c_int>,
-        ) {
-            unsafe { self.call(context, acm, output, size, args, count); }
-        }
-    }
-
     // No context
     impl<Func, $($param,)* ER> Factory<($($param,)*), ER> for Func
     where
@@ -142,37 +108,7 @@ macro_rules! factory_tuple ({ $c: expr, $($param:ident)* } => {
     {
         #[allow(non_snake_case)]
         unsafe fn call(&self, _: Context, _: &ArmaContextManager, output: *mut libc::c_char, size: libc::size_t, args: Option<*mut *mut i8>, count: Option<libc::c_int>) -> libc::c_int {
-            let count = count.unwrap_or_else(|| 0);
-            if count != $c {
-                return format!("2{}", count).parse::<libc::c_int>().unwrap();
-            }
-            if $c == 0 {
-                unsafe { handle_output_and_return(
-                    (self)($($param::from_arma("".to_string()).unwrap(),)*),
-                    output,
-                    size
-                ) }
-            } else {
-                #[allow(unused_variables, unused_mut)] // Caused by the 0 loop
-                let mut argv = unsafe { construct_args(args.unwrap(), $c) };
-                #[allow(unused_variables, unused_mut)]
-                let mut c = 0;
-                #[allow(unused_assignments, clippy::mixed_read_write_in_expression)]
-                unsafe { handle_output_and_return(
-                    {
-                        (self)($(
-                            if let Ok(val) = $param::from_arma(argv.pop().unwrap()) {
-                                c += 1;
-                                val
-                            } else {
-                                return format!("3{}", c).parse::<libc::c_int>().unwrap()
-                            },
-                        )*)
-                    },
-                    output,
-                    size
-                ) }
-            }
+            execute!(self, $c, count, output, size, args, (), ($($param,)*))
         }
     }
 
@@ -258,6 +194,15 @@ macro_rules! factory_tuple ({ $c: expr, $($param:ident)* } => {
     }
 });
 
+/// Builds an error code by appending `value` to `prefix`, e.g. `2` and `13` gives `213`.
+/// Falls back to `prefix` alone if `value` is negative or the result would overflow.
+fn error_code(prefix: libc::c_int, value: libc::c_int) -> libc::c_int {
+    if value < 0 {
+        return prefix;
+    }
+    format!("{prefix}{value}").parse().unwrap_or(prefix)
+}
+
 // Arma provides misaligned pointers so we traverse the array manually
 unsafe fn construct_args(args: *mut *mut i8, count: usize) -> Vec<String> {
     let mut argv = Vec::with_capacity(count);
@@ -331,3 +276,17 @@ factory_tuple! { 23, A B C D E F G H I J K L M N O P Q R S T U V W }
 factory_tuple! { 24, A B C D E F G H I J K L M N O P Q R S T U V W X }
 factory_tuple! { 25, A B C D E F G H I J K L M N O P Q R S T U V W X Y }
 factory_tuple! { 26, A B C D E F G H I J K L M N O P Q R S T U V W X Y Z }
+
+#[cfg(test)]
+mod tests {
+    use super::error_code;
+
+    #[test]
+    fn error_codes() {
+        assert_eq!(error_code(2, 0), 20);
+        assert_eq!(error_code(2, 13), 213);
+        assert_eq!(error_code(3, 4), 34);
+        assert_eq!(error_code(2, -1), 2);
+        assert_eq!(error_code(2, libc::c_int::MAX), 2);
+    }
+}

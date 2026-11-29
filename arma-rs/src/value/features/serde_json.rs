@@ -40,12 +40,27 @@ impl Value {
         match self {
             Value::Null => serde_json::Value::Null,
             Value::Boolean(b) => serde_json::Value::Bool(*b),
-            Value::Number(n) => {
-                serde_json::Value::Number(serde_json::Number::from_f64(*n).unwrap())
-            }
+            // JSON has no representation for NaN or infinity
+            Value::Number(n) => serde_json::Number::from_f64(*n)
+                .map_or(serde_json::Value::Null, serde_json::Value::Number),
             Value::String(s) => serde_json::Value::String(s.to_owned()),
             Value::Array(v) => serde_json::Value::Array(v.iter().map(|v| v.to_json()).collect()),
             Value::Unknown(s) => serde_json::Value::String(s.to_owned()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_finite_numbers() {
+        assert_eq!(Value::Number(f64::NAN).to_json(), serde_json::Value::Null);
+        assert_eq!(
+            Value::Number(f64::INFINITY).to_json(),
+            serde_json::Value::Null
+        );
+        assert_eq!(Value::Number(1.5).to_json(), serde_json::json!(1.5));
     }
 }

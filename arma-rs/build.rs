@@ -8,6 +8,7 @@ fn main() {
     if !root.exists() {
         root = Path::new("README.md");
     }
+    println!("cargo:rerun-if-changed={}", root.display());
     std::fs::copy(
         root,
         Path::new(&format!(

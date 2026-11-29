@@ -28,7 +28,7 @@ impl Group {
 
     #[inline]
     #[must_use]
-    /// Add a new state value to the group if it has not be added already
+    /// Add a new state value to the group if it has not been added already
     pub fn state<T>(self, state: T) -> Self
     where
         T: Send + Sync + 'static,

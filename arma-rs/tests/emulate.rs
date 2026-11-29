@@ -545,7 +545,7 @@ mod extension {
 
     #[test]
     fn c_interface_alignment() {
-        let mut extension = Extension::build()
+        let extension = Extension::build()
             .command("args", |a: String, b: String, c: String| -> String {
                 format!("{a}{b}{c}")
             })

@@ -6,10 +6,10 @@ fn split_array(s: &str) -> Vec<String> {
     let mut part = String::new();
     let mut in_string = false;
     for c in s.chars() {
-        if c == '[' {
+        if c == '[' && !in_string {
             part.push(c);
             nest += 1;
-        } else if c == ']' {
+        } else if c == ']' && !in_string {
             nest -= 1;
             part.push(c);
         } else if c == '"' {
@@ -95,6 +95,8 @@ pub trait FromArma: Sized {
     fn from_arma(s: String) -> Result<Self, FromArmaError>;
 }
 
+// Strings from Arma are always quoted, release builds reject unquoted strings.
+// Debug and test builds accept them for ease of writing tests, e.g. `ext.call("cmd", Some(vec!["John".into()]))`.
 #[cfg(not(any(test, doc, debug_assertions)))]
 impl FromArma for String {
     fn from_arma(s: String) -> Result<Self, FromArmaError> {
@@ -147,7 +149,17 @@ macro_rules! impl_from_arma_number {
                             .parse::<f64>()
                             .map_err(|_| FromArmaError::InvalidPrimitive("invalid scientific notation".to_string()))?;
 
-                        Ok(value.round() as $t)
+                        let value = value.round();
+                        // `MAX as f64 + 1.0` is exact for small types and rounds to 2^N for large ones,
+                        // both are the first value out of range. NaN fails both comparisons.
+                        #[allow(clippy::cast_precision_loss)]
+                        if !(value >= <$t>::MIN as f64 && value < <$t>::MAX as f64 + 1.0) {
+                            return Err(FromArmaError::InvalidPrimitive(
+                                "number out of range".to_string(),
+                            ));
+                        }
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                        Ok(value as $t)
                     } else {
                         s.parse::<Self>()
                             .map_err(|_| FromArmaError::InvalidPrimitive("invalid number literal".to_string()))
@@ -497,6 +509,42 @@ mod tests {
         assert_eq!(
             1_227_700,
             <u32>::from_arma(r"1.2277e+006".to_string()).unwrap()
+        );
+    }
+
+    #[test]
+    fn parse_exponential_range() {
+        assert_eq!(<u8>::from_arma("2.55e2".to_string()), Ok(255));
+        assert_eq!(<i8>::from_arma("-1.28e2".to_string()), Ok(-128));
+        assert_eq!(
+            <u8>::from_arma("1e9".to_string()),
+            Err(FromArmaError::InvalidPrimitive(
+                "number out of range".to_string()
+            ))
+        );
+        assert_eq!(
+            <u32>::from_arma("-1e3".to_string()),
+            Err(FromArmaError::InvalidPrimitive(
+                "number out of range".to_string()
+            ))
+        );
+        assert_eq!(
+            <u64>::from_arma("1.8446744073709552e19".to_string()),
+            Err(FromArmaError::InvalidPrimitive(
+                "number out of range".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn parse_vec_brackets_in_string() {
+        assert_eq!(
+            vec![String::from("a[b"), String::from("c]"), String::from("[d]")],
+            <Vec<String>>::from_arma(r#"["a[b", "c]", "[d]"]"#.to_string()).unwrap()
+        );
+        assert_eq!(
+            vec![vec![String::from("x]")], vec![String::from("y")]],
+            <Vec<Vec<String>>>::from_arma(r#"[["x]"], ["y"]]"#.to_string()).unwrap()
         );
     }
 

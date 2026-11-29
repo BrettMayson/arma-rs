@@ -1,4 +1,4 @@
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
 
 use crate::ContextRequest;
 
@@ -6,16 +6,16 @@ use super::CallContextStackTrace;
 
 /// Manages requesting and replacing the `ArmaCallContext`
 pub struct ArmaContextManager {
-    pub(crate) request: RefCell<ContextRequest>,
-    state: Rc<RefCell<Option<CallContextStackTrace>>>,
+    request: ContextRequest,
+    state: RefCell<Option<CallContextStackTrace>>,
 }
 
 impl ArmaContextManager {
     /// Create a new `ArmaContextManager`
-    pub fn new(request: ContextRequest) -> Self {
+    pub const fn new(request: ContextRequest) -> Self {
         Self {
-            request: RefCell::new(request),
-            state: Rc::new(RefCell::new(None)),
+            request,
+            state: RefCell::new(None),
         }
     }
 
@@ -24,7 +24,7 @@ impl ArmaContextManager {
         // When the request is called, Arma will send the request to the extension
         // The extension will set the state to the request it just received
         unsafe {
-            (self.request.borrow())();
+            (self.request)();
         }
         // When the request function returns, the state has been set by Arma
         // It can now be taken and sent to the Context

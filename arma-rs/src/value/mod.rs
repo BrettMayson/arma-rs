@@ -39,6 +39,11 @@ impl Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Null => write!(f, "null"),
+            // Arma can't parse NaN/inf, 1e39 overflows Arma's f32 into infinity
+            Self::Number(n) if n.is_nan() => write!(f, "null"),
+            Self::Number(n) if n.is_infinite() => {
+                write!(f, "{}1e39", if n.is_sign_negative() { "-" } else { "" })
+            }
             Self::Number(n) => write!(f, "{n}"),
             Self::Array(a) => write!(
                 f,
@@ -50,7 +55,7 @@ impl Display for Value {
             ),
             Self::Boolean(b) => write!(f, "{b}"),
             Self::String(s) => write!(f, "\"{}\"", s.replace('\"', "\"\"")),
-            Self::Unknown(s) => write!(f, "Unknown({s})"),
+            Self::Unknown(s) => write!(f, "{s}"),
         }
     }
 }
@@ -104,6 +109,14 @@ mod tests {
             .to_string(),
             "[\"Hello\",\"World\"]"
         );
+    }
+
+    #[test]
+    fn test_value_display_special() {
+        assert_eq!(Value::Unknown("objNull".to_string()).to_string(), "objNull");
+        assert_eq!(Value::Number(f64::NAN).to_string(), "null");
+        assert_eq!(Value::Number(f64::INFINITY).to_string(), "1e39");
+        assert_eq!(Value::Number(f64::NEG_INFINITY).to_string(), "-1e39");
     }
 
     #[test]

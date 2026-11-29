@@ -6,24 +6,12 @@ pub trait IntoExtResult {
     fn to_ext_result(&self) -> Result<Value, Value>;
 }
 
-impl IntoExtResult for Value {
-    fn to_ext_result(&self) -> Result<Value, Value> {
-        Ok(self.to_owned())
-    }
-}
-
 impl<T> IntoExtResult for T
 where
     T: IntoArma,
 {
     fn to_ext_result(&self) -> Result<Value, Value> {
-        self.to_arma().to_ext_result()
-    }
-}
-
-impl IntoExtResult for Result<Value, Value> {
-    fn to_ext_result(&self) -> Result<Value, Value> {
-        self.to_owned()
+        Ok(self.to_arma())
     }
 }
 
@@ -69,7 +57,7 @@ mod tests {
     fn result_ok() {
         assert_eq!(
             Ok(Value::Number(42.0)),
-            Ok(Value::Number(42.0)).to_ext_result()
+            Ok::<Value, Value>(Value::Number(42.0)).to_ext_result()
         );
     }
 
@@ -77,7 +65,7 @@ mod tests {
     fn result_err() {
         assert_eq!(
             Err(Value::String("Hello".into())),
-            Err(Value::String("Hello".into())).to_ext_result()
+            Err::<Value, Value>(Value::String("Hello".into())).to_ext_result()
         );
     }
 
@@ -89,6 +77,18 @@ mod tests {
     #[test]
     fn result_unit_err() {
         assert_eq!(Err(Value::Null), Err::<String, ()>(()).to_ext_result());
+    }
+
+    #[test]
+    fn result_value_mixed() {
+        assert_eq!(
+            Ok(Value::Number(1.0)),
+            Ok::<Value, String>(Value::Number(1.0)).to_ext_result()
+        );
+        assert_eq!(
+            Err(Value::String("bad".into())),
+            Err::<i32, Value>(Value::String("bad".into())).to_ext_result()
+        );
     }
 
     #[test]

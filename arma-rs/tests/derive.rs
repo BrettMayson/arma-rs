@@ -43,6 +43,62 @@ mod derive {
         tests.pass("tests/derive/*pass*.rs");
     }
 
+    mod from_str_unquoted {
+        use super::*;
+        use std::net::Ipv4Addr;
+
+        const IP: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 1);
+
+        #[test]
+        fn map() {
+            #[derive(FromArma, Debug, PartialEq)]
+            struct DeriveTest {
+                #[arma(from_str)]
+                ip: Ipv4Addr,
+                #[arma(from_str)]
+                port: u16,
+            }
+            assert_eq!(
+                DeriveTest::from_arma(r#"[["ip","127.0.0.1"],["port",2302]]"#.to_string()),
+                Ok(DeriveTest { ip: IP, port: 2302 })
+            );
+        }
+
+        #[test]
+        fn tuple() {
+            #[derive(FromArma, Debug, PartialEq)]
+            struct DeriveTest(#[arma(from_str)] Ipv4Addr, #[arma(from_str)] u16);
+            assert_eq!(
+                DeriveTest::from_arma(r#"["127.0.0.1",2302]"#.to_string()),
+                Ok(DeriveTest(IP, 2302))
+            );
+        }
+
+        #[test]
+        fn newtype() {
+            #[derive(FromArma, Debug, PartialEq)]
+            struct DeriveTest(#[arma(from_str)] Ipv4Addr);
+            assert_eq!(
+                DeriveTest::from_arma(r#""127.0.0.1""#.to_string()),
+                Ok(DeriveTest(IP))
+            );
+            assert_eq!(
+                DeriveTest::from_arma("127.0.0.1".to_string()),
+                Ok(DeriveTest(IP))
+            );
+        }
+
+        #[test]
+        fn newtype_escaped_quotes() {
+            #[derive(FromArma, Debug, PartialEq)]
+            struct DeriveTest(#[arma(from_str)] String);
+            assert_eq!(
+                DeriveTest::from_arma(r#""say ""hi""""#.to_string()),
+                Ok(DeriveTest(r#"say "hi""#.to_string()))
+            );
+        }
+    }
+
     mod map {
         use super::*;
 

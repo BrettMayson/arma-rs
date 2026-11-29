@@ -41,11 +41,14 @@ fn map_struct(attributes: &ContainerAttributes, fields: &[FieldNamed]) -> TokenS
         let (ident, name) = (&field.ident, &field.name);
 
         let some_match = if *field.attributes.from_str.value() {
+            // Strings are parsed from their contents, not their quoted Arma representation
             quote!(
-                input_value
-                    .to_string()
-                    .parse()
-                    .map_err(arma_rs::FromArmaError::custom)?
+                match input_value {
+                    arma_rs::Value::String(s) => s,
+                    v => v.to_string(),
+                }
+                .parse()
+                .map_err(arma_rs::FromArmaError::custom)?
             )
         } else {
             quote!(arma_rs::FromArma::from_arma(input_value.to_string())?)
@@ -100,11 +103,14 @@ fn tuple_struct(attributes: &ContainerAttributes, fields: &[FieldUnnamed]) -> To
         let index = &field.index;
 
         let some_match = if *field.attributes.from_str.value() {
+            // Strings are parsed from their contents, not their quoted Arma representation
             quote!(
-                input_value
-                    .to_string()
-                    .parse()
-                    .map_err(arma_rs::FromArmaError::custom)?
+                match input_value {
+                    arma_rs::Value::String(s) => s,
+                    v => v.to_string(),
+                }
+                .parse()
+                .map_err(arma_rs::FromArmaError::custom)?
             )
         } else {
             quote!(arma_rs::FromArma::from_arma(input_value.to_string())?)
@@ -153,7 +159,16 @@ fn newtype_struct(_attributes: &ContainerAttributes, field: &impl Field) -> Toke
     let token = field.token();
 
     let field_body = if *field.attributes().from_str.value() {
-        quote!(func_input.parse().map_err(arma_rs::FromArmaError::custom)?)
+        // Strings are parsed from their contents, not their quoted Arma representation
+        quote!(
+            func_input
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .map(|s| s.replace("\"\"", "\""))
+                .unwrap_or(func_input)
+                .parse()
+                .map_err(arma_rs::FromArmaError::custom)?
+        )
     } else {
         quote!(arma_rs::FromArma::from_arma(func_input)?)
     };

@@ -1,6 +1,29 @@
 #[cfg(feature = "extension")]
 mod extension {
-    use arma_rs::{Context, ContextState, Extension, Group};
+    #[test]
+    fn stack_trace_without_context() {
+        let extension = Extension::build()
+            .command("stack", |ctx: CallContextStackTrace| -> u32 {
+                ctx.stack_trace().lines.len() as u32
+            })
+            .finish()
+            .testing();
+        let (result, code) = extension.call("stack", None);
+        assert_eq!(code, 0);
+        assert_eq!(result, "0");
+    }
+
+    #[test]
+    fn negative_arg_count_error() {
+        let extension = Extension::build()
+            .command("add", |a: i32, b: i32| a + b)
+            .finish()
+            .testing();
+        let (_, code) = extension.call("add", Some(vec!["1".to_string()]));
+        assert_eq!(code, 21);
+    }
+
+    use arma_rs::{CallContextStackTrace, Context, ContextState, Extension, Group};
 
     #[test]
     fn root_command() {
