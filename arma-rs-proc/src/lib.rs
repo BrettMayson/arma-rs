@@ -14,10 +14,15 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
     let extern_type = "system";
 
+    // Arma calls `RVExtensionContext` re-entrantly while a command is running, so the extension
+    // is only ever accessed through shared references (`&raw const`) to avoid aliasing a `&mut`.
     let ext_init = quote! {
-        if RV_EXTENSION.is_none() {
-            RV_EXTENSION = Some(#init());
+        if unsafe { (*&raw const RV_EXTENSION).is_none() } {
+            unsafe { RV_EXTENSION = Some(#init()) };
         }
+    };
+    let ext_ref = quote! {
+        unsafe { (*&raw const RV_EXTENSION).as_ref() }
     };
 
     macro_rules! fn_ident {
@@ -42,8 +47,8 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         pub unsafe extern #extern_type fn #versionfn(output: *mut arma_rs_libc::c_char, size: arma_rs_libc::size_t) -> arma_rs_libc::c_int {
             #ext_init
-            if let Some(ext) = &RV_EXTENSION {
-                arma_rs::write_cstr(ext.version().to_string(), output, size);
+            if let Some(ext) = #ext_ref {
+                unsafe { arma_rs::write_cstr(ext.version().to_string(), output, size) };
             }
             0
         }
@@ -54,9 +59,9 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         pub unsafe extern #extern_type fn #noargfn(output: *mut arma_rs_libc::c_char, size: arma_rs_libc::size_t, function: *mut arma_rs_libc::c_char) {
             #ext_init
-            if let Some(ext) = &RV_EXTENSION {
+            if let Some(ext) = #ext_ref {
                 if ext.allow_no_args() {
-                    ext.handle_call(function, output, size, None, None, true);
+                    unsafe { ext.handle_call(function, output, size, None, None, true) };
                 }
             }
         }
@@ -67,8 +72,8 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         pub unsafe extern #extern_type fn #argfn(output: *mut arma_rs_libc::c_char, size: arma_rs_libc::size_t, function: *mut arma_rs_libc::c_char, args: *mut *mut arma_rs_libc::c_char, arg_count: arma_rs_libc::c_int) -> arma_rs_libc::c_int {
             #ext_init
-            if let Some(ext) = &RV_EXTENSION {
-                ext.handle_call(function, output, size, Some(args), Some(arg_count), true)
+            if let Some(ext) = #ext_ref {
+                unsafe { ext.handle_call(function, output, size, Some(args), Some(arg_count), true) }
             } else {
                 0
             }
@@ -80,7 +85,8 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         pub unsafe extern #extern_type fn #callbackfn(callback: arma_rs::Callback) {
             #ext_init
-            if let Some(ext) = &mut RV_EXTENSION {
+            // Only called by Arma on load, never while a command is running
+            if let Some(ext) = unsafe { (*&raw mut RV_EXTENSION).as_mut() } {
                 ext.register_callback(callback);
                 ext.run_callbacks();
             }
@@ -92,8 +98,8 @@ pub fn arma(_attr: TokenStream, item: TokenStream) -> TokenStream {
         #[doc(hidden)]
         pub unsafe extern #extern_type fn #contextfn(args: *mut *mut arma_rs_libc::c_char, arg_count: arma_rs_libc::c_int) {
             #ext_init
-            if let Some(ext) = &mut RV_EXTENSION {
-                ext.handle_call_context(args, arg_count);
+            if let Some(ext) = #ext_ref {
+                unsafe { ext.handle_call_context(args, arg_count) };
             }
         }
 

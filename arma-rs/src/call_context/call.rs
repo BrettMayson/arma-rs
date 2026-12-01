@@ -2,6 +2,18 @@ use std::path::Path;
 
 use super::stack::ArmaContextStackTrace;
 
+static EMPTY_STACK: ArmaContextStackTrace = ArmaContextStackTrace { lines: Vec::new() };
+
+/// Read a C string, replacing invalid UTF-8 and treating null as empty
+fn lossy_cstr(ptr: *const libc::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[repr(C)]
 struct RawArmaCallContext {
     pub steam_id: u64,
@@ -88,19 +100,40 @@ impl<T: StackRequest> ArmaCallContext<T> {
     }
 
     /// Create a new ArmaCallContext from pointers provided by Arma.
+    /// Used with Arma 2.18+, where `RV_CONTEXT_ARGUMENTS_VOID_PTR` passes the arguments as their own types.
     pub fn from_arma(args: *mut *mut i8, count: libc::c_int) -> Self {
         let raw = RawArmaCallContext::from_arma(args, count);
         Self {
-            caller: Caller::Steam(raw.steam_id),
-            source: Source::from(unsafe { std::ffi::CStr::from_ptr(raw.source).to_str().unwrap() }),
-            mission: Mission::from(unsafe {
-                std::ffi::CStr::from_ptr(raw.mission).to_str().unwrap()
-            }),
-            server: Server::from(unsafe { std::ffi::CStr::from_ptr(raw.server).to_str().unwrap() }),
+            caller: Caller::from(raw.steam_id),
+            source: Source::from(lossy_cstr(raw.source).as_str()),
+            mission: Mission::from(lossy_cstr(raw.mission).as_str()),
+            server: Server::from(lossy_cstr(raw.server).as_str()),
             remote_exec_owner: raw.remote_exec_owner,
 
             _stack_marker: std::marker::PhantomData,
             stack: raw.call_stack.map(ArmaContextStackTrace::from),
+        }
+    }
+
+    /// Create a new ArmaCallContext from the string arguments provided by Arma prior to 2.18.
+    pub(crate) fn from_arma_strings(args: *mut *mut i8, count: libc::c_int) -> Self {
+        let count = usize::try_from(count).unwrap_or(0);
+        let arg = |index: usize| {
+            if index < count {
+                lossy_cstr(unsafe { args.add(index).read_unaligned() })
+            } else {
+                String::new()
+            }
+        };
+        Self {
+            caller: Caller::from(arg(0).as_str()),
+            source: Source::from(arg(1).as_str()),
+            mission: Mission::from(arg(2).as_str()),
+            server: Server::from(arg(3).as_str()),
+            remote_exec_owner: arg(4).parse().unwrap_or_default(),
+
+            _stack_marker: std::marker::PhantomData,
+            stack: None,
         }
     }
 
@@ -142,9 +175,9 @@ impl<T: StackRequest> ArmaCallContext<T> {
 impl ArmaCallContext<WithStackTrace> {
     #[must_use]
     /// Call stack of the extension call.
-    pub const fn stack_trace(&self) -> &ArmaContextStackTrace {
-        // By the time this gets to consumer code, to_without_stack would've been called if the stack was not requested
-        self.stack.as_ref().expect("Stack is missing")
+    /// Empty when Arma did not provide one (Arma < 2.18, debug builds, or testing).
+    pub fn stack_trace(&self) -> &ArmaContextStackTrace {
+        self.stack.as_ref().unwrap_or(&EMPTY_STACK)
     }
 
     /// Convert the context to one without a stack trace.
@@ -249,7 +282,7 @@ impl From<&str> for Source {
 impl From<*const libc::c_char> for Source {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn from(s: *const libc::c_char) -> Self {
-        Self::from(unsafe { std::ffi::CStr::from_ptr(s).to_str().unwrap() })
+        Self::from(lossy_cstr(s).as_str())
     }
 }
 
@@ -286,7 +319,7 @@ impl From<&str> for Mission {
 impl From<*const libc::c_char> for Mission {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn from(s: *const libc::c_char) -> Self {
-        Self::from(unsafe { std::ffi::CStr::from_ptr(s).to_str().unwrap() })
+        Self::from(lossy_cstr(s).as_str())
     }
 }
 
@@ -323,7 +356,7 @@ impl From<&str> for Server {
 impl From<*const libc::c_char> for Server {
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     fn from(s: *const libc::c_char) -> Self {
-        Self::from(unsafe { std::ffi::CStr::from_ptr(s).to_str().unwrap() })
+        Self::from(lossy_cstr(s).as_str())
     }
 }
 
@@ -366,5 +399,43 @@ mod tests {
     #[test]
     fn server_empty() {
         assert_eq!(Server::from(""), Server::Singleplayer);
+    }
+
+    #[test]
+    fn lossy_invalid_utf8() {
+        let bytes = b"mission\xff\0";
+        let source = Source::from(bytes.as_ptr().cast::<libc::c_char>());
+        assert_eq!(source, Source::Pbo("mission\u{fffd}".to_string()));
+    }
+
+    #[test]
+    fn stack_trace_missing_is_empty() {
+        let ctx = CallContextStackTrace::default();
+        assert!(ctx.stack_trace().lines.is_empty());
+    }
+
+    #[test]
+    fn from_arma_strings() {
+        let values = [
+            c"76561198000000000",
+            c"z\\test\\addons\\main\\fn_test.sqf",
+            c"mission",
+            c"server",
+            c"2",
+        ];
+        let mut args: Vec<*mut i8> = values.iter().map(|v| v.as_ptr().cast_mut()).collect();
+        let ctx = CallContext::from_arma_strings(args.as_mut_ptr(), 5);
+        assert_eq!(ctx.caller(), &Caller::Steam(76_561_198_000_000_000));
+        assert_eq!(
+            ctx.source(),
+            &Source::Pbo("z\\test\\addons\\main\\fn_test.sqf".to_string())
+        );
+        assert_eq!(ctx.mission(), &Mission::Mission("mission".to_string()));
+        assert_eq!(ctx.server(), &Server::Multiplayer("server".to_string()));
+        assert_eq!(ctx.remote_exec_owner(), 2);
+
+        let ctx = CallContext::from_arma_strings(args.as_mut_ptr(), 2);
+        assert_eq!(ctx.mission(), &Mission::None);
+        assert_eq!(ctx.remote_exec_owner(), 0);
     }
 }

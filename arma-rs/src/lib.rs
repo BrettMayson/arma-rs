@@ -1,13 +1,11 @@
 #![warn(missing_docs, nonstandard_style)]
 #![doc = include_str!(concat!(env!("OUT_DIR"), "/README.md"))]
 
-use std::rc::Rc;
-
 pub use arma_rs_proc::{FromArma, IntoArma, arma};
 
 // Prevent compile on any non-x64 platforms, as Arma only supports x64.
-// #[cfg(not(target_arch = "x86_64"))]
-// compile_error!("arma-rs only supports x64 platforms, as Arma only supports x64.");
+#[cfg(not(target_arch = "x86_64"))]
+compile_error!("arma-rs only supports x64 platforms, as Arma only supports x64.");
 
 #[cfg(feature = "extension")]
 use crossbeam_channel::{Receiver, Sender, unbounded};
@@ -80,7 +78,7 @@ static CONSOLE_ALLOCATED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 #[unsafe(no_mangle)]
 #[allow(non_upper_case_globals, reason = "This is a C API")]
 /// Feature flags read on each callExtension call.
-pub static mut RVExtensionFeatureFlags: u64 = flags::RV_CONTEXT_NO_DEFAULT_CALL;
+pub static mut RVExtensionFeatureFlags: u64 = flags::FeatureFlags::new().as_bits();
 
 /// Contains all the information about your extension
 /// This is used by the generated code to interface with Arma
@@ -92,7 +90,7 @@ pub struct Extension {
     callback: Option<Callback>,
     callback_channel: (Sender<CallbackMessage>, Receiver<CallbackMessage>),
     callback_thread: Option<std::thread::JoinHandle<()>>,
-    context_manager: Rc<ArmaContextManager>,
+    context_manager: ArmaContextManager,
     pre218_clear_context_override: bool,
 }
 
@@ -137,9 +135,16 @@ impl Extension {
     /// Called by generated code, do not call directly.
     /// # Safety
     /// This function is unsafe because it interacts with the C API.
-    pub unsafe fn handle_call_context(&mut self, args: *mut *mut i8, count: libc::c_int) {
-        self.context_manager
-            .replace(Some(ArmaCallContext::from_arma(args, count)));
+    ///
+    /// Takes `&self` because Arma calls `RVExtensionContext` re-entrantly while a
+    /// command (holding a shared reference to the extension) is requesting context.
+    pub unsafe fn handle_call_context(&self, args: *mut *mut i8, count: libc::c_int) {
+        let context = if self.pre218_clear_context_override {
+            ArmaCallContext::from_arma_strings(args, count)
+        } else {
+            ArmaCallContext::from_arma(args, count)
+        };
+        self.context_manager.replace(Some(context));
     }
 
     #[must_use]
@@ -177,13 +182,13 @@ impl Extension {
             #[cfg(windows)]
             "::console" => {
                 if !CONSOLE_ALLOCATED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = windows::Win32::System::Console::AllocConsole();
+                    let _ = unsafe { windows::Win32::System::Console::AllocConsole() };
                 }
                 0
             }
             _ => self.group.handle(
                 self.context().with_buffer_size(size),
-                self.context_manager.as_ref(),
+                &self.context_manager,
                 &function,
                 output,
                 size,
@@ -202,6 +207,8 @@ impl Extension {
     #[doc(hidden)]
     /// Called by generated code, do not call directly.
     pub fn run_callbacks(&mut self) {
+        // Arma may register the callback more than once, only keep a single thread consuming the channel
+        self.stop_callback_thread();
         let callback = self.callback;
         let (_, rx) = self.callback_channel.clone();
         self.callback_thread = Some(std::thread::spawn(move || {
@@ -247,15 +254,22 @@ impl Extension {
 }
 
 #[cfg(feature = "extension")]
-impl Drop for Extension {
-    // Never called when loaded by arma, instead this is purely required for rust testing.
-    fn drop(&mut self) {
+impl Extension {
+    fn stop_callback_thread(&mut self) {
         if let Some(thread) = self.callback_thread.take() {
             let (tx, _) = &self.callback_channel;
             tx.send(CallbackMessage::Terminate)
                 .expect("Failed to send terminate message to callback thread");
             thread.join().expect("Failed to join callback thread");
         }
+    }
+}
+
+#[cfg(feature = "extension")]
+impl Drop for Extension {
+    // Never called when loaded by arma, instead this is purely required for rust testing.
+    fn drop(&mut self) {
+        self.stop_callback_thread();
     }
 }
 
@@ -272,8 +286,8 @@ impl ExtensionBuilder {
     #[inline]
     #[must_use]
     /// Sets the version of the extension.
-    pub fn version(mut self, version: String) -> Self {
-        self.version = version;
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
         self
     }
 
@@ -290,7 +304,7 @@ impl ExtensionBuilder {
 
     #[inline]
     #[must_use]
-    /// Add a new state value to the extension if it has not be added already
+    /// Add a new state value to the extension if it has not been added already
     pub fn state<T>(mut self, state: T) -> Self
     where
         T: Send + Sync + 'static,
@@ -335,45 +349,21 @@ impl ExtensionBuilder {
     #[must_use]
     /// Builds the extension.
     pub fn finish(self) -> Extension {
-        #[expect(unused_mut, reason = "Only used on Windows release")]
-        let mut pre218 = false;
-        #[allow(unused_variables)]
-        let function_name =
-            std::ffi::CString::new("RVExtensionRequestContext").expect("CString::new failed");
-        #[cfg(all(windows, not(debug_assertions)))]
-        let request_context: ContextRequest = {
-            let handle = unsafe { winapi::um::libloaderapi::GetModuleHandleW(std::ptr::null()) };
-            if handle.is_null() {
-                panic!("GetModuleHandleW failed");
-            }
-            let func_address =
-                unsafe { winapi::um::libloaderapi::GetProcAddress(handle, function_name.as_ptr()) };
-            if func_address.is_null() {
-                pre218 = true;
-                empty_request_context
-            } else {
-                unsafe { std::mem::transmute(func_address) }
-            }
+        // Miri can't call into the host process, there is no Arma to find there anyway
+        let lookup = if cfg!(miri) {
+            None
+        } else {
+            lookup_request_context()
         };
-        #[cfg(all(not(windows), not(debug_assertions)))]
-        let request_context: ContextRequest = {
-            let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_LAZY) };
-            if handle.is_null() {
-                panic!("Failed to open handle to current process");
-            }
-            let func_address = unsafe { libc::dlsym(handle, function_name.as_ptr()) };
-            if func_address.is_null() {
-                pre218 = true;
-                empty_request_context
-            } else {
-                let func = unsafe { std::mem::transmute(func_address) };
-                unsafe { libc::dlclose(handle) };
-                func
-            }
+        let (request_context, pre218) = match lookup {
+            Some(request_context) => (request_context, false),
+            // Release builds without `RVExtensionRequestContext` are running in Arma < 2.18,
+            // debug builds without it are most likely running in tests
+            None => (
+                empty_request_context as ContextRequest,
+                cfg!(not(debug_assertions)),
+            ),
         };
-
-        #[cfg(debug_assertions)]
-        let request_context = empty_request_context;
 
         Extension {
             version: self.version,
@@ -382,13 +372,44 @@ impl ExtensionBuilder {
             callback: None,
             callback_channel: unbounded(),
             callback_thread: None,
-            context_manager: Rc::new(ArmaContextManager::new(request_context)),
+            context_manager: ArmaContextManager::new(request_context),
             pre218_clear_context_override: pre218,
         }
     }
 }
 
 const unsafe extern "system" fn empty_request_context() {}
+
+/// Look up `RVExtensionRequestContext` in the host process, available in Arma 2.18+
+#[cfg(all(feature = "extension", windows))]
+fn lookup_request_context() -> Option<ContextRequest> {
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::core::{PCWSTR, s};
+
+    let handle = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok()?;
+    let func = unsafe { GetProcAddress(handle, s!("RVExtensionRequestContext")) }?;
+    // SAFETY: Arma exports `RVExtensionRequestContext` as `void (*)()`
+    Some(unsafe {
+        std::mem::transmute::<unsafe extern "system" fn() -> isize, ContextRequest>(func)
+    })
+}
+
+/// Look up `RVExtensionRequestContext` in the host process, available in Arma 2.18+
+#[cfg(all(feature = "extension", not(windows)))]
+fn lookup_request_context() -> Option<ContextRequest> {
+    let handle = unsafe { libc::dlopen(std::ptr::null(), libc::RTLD_LAZY) };
+    if handle.is_null() {
+        return None;
+    }
+    let func = unsafe { libc::dlsym(handle, c"RVExtensionRequestContext".as_ptr()) };
+    unsafe { libc::dlclose(handle) };
+    if func.is_null() {
+        None
+    } else {
+        // SAFETY: Arma exports `RVExtensionRequestContext` as `void (*)()`
+        Some(unsafe { std::mem::transmute::<*mut libc::c_void, ContextRequest>(func) })
+    }
+}
 
 #[doc(hidden)]
 /// Called by generated code, do not call directly.
@@ -422,6 +443,29 @@ pub unsafe fn write_cstr(
 #[cfg(all(test, feature = "extension"))]
 mod tests {
     use super::*;
+
+    static CALLBACK_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    extern "system" fn counting_callback(
+        _: *const libc::c_char,
+        _: *const libc::c_char,
+        _: *const libc::c_char,
+    ) -> libc::c_int {
+        CALLBACK_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn run_callbacks_twice() {
+        let mut ext = Extension::build().finish();
+        ext.register_callback(counting_callback);
+        ext.run_callbacks();
+        ext.run_callbacks();
+        ext.context().callback_null("ext", "func").unwrap();
+        // Dropping joins the callback thread after the queued message is handled
+        drop(ext);
+        assert_eq!(CALLBACK_CALLS.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn write_size_zero() {

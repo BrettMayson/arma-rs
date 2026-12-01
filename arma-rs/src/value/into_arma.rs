@@ -21,6 +21,12 @@ impl IntoArma for DirectReturn {
     }
 }
 
+impl IntoArma for Value {
+    fn to_arma(&self) -> Value {
+        self.clone()
+    }
+}
+
 impl IntoArma for () {
     fn to_arma(&self) -> Value {
         Value::Null
@@ -80,12 +86,11 @@ fn test_tuples() {
         Value::Array(vec![Value::Number(1.0), Value::String("two".to_string())]),
         a.to_arma()
     );
-}
-
-impl IntoArma for Vec<Value> {
-    fn to_arma(&self) -> Value {
-        Value::Array(self.clone())
-    }
+    let b = (Value::Null, 2);
+    assert_eq!(
+        Value::Array(vec![Value::Null, Value::Number(2.0)]),
+        b.to_arma()
+    );
 }
 
 impl<T> IntoArma for Vec<T>
@@ -144,7 +149,7 @@ fn test_string() {
     );
 }
 
-impl IntoArma for &'static str {
+impl IntoArma for &str {
     fn to_arma(&self) -> Value {
         Value::String((*self).to_string())
     }
@@ -152,8 +157,13 @@ impl IntoArma for &'static str {
 
 #[cfg(test)]
 #[test]
-fn test_static_str() {
+fn test_str() {
     assert_eq!(String::from("\"hello\""), "hello".to_arma().to_string());
+    let owned = String::from("borrowed");
+    assert_eq!(
+        String::from("\"borrowed\""),
+        owned.as_str().to_arma().to_string()
+    );
 }
 
 impl IntoArma for bool {
@@ -266,6 +276,32 @@ fn test_u32() {
     assert_eq!(String::from("1"), 1u32.to_arma().to_string());
 }
 
+// Arma numbers are floating point, large values lose precision
+macro_rules! impl_into_arma_lossy_number {
+    ($($t:ty),*) => {
+        $(
+            impl IntoArma for $t {
+                #[allow(clippy::cast_precision_loss)]
+                fn to_arma(&self) -> Value {
+                    Value::Number(*self as f64)
+                }
+            }
+        )*
+    };
+}
+impl_into_arma_lossy_number!(i64, i128, isize, u64, u128, usize);
+
+#[cfg(test)]
+#[test]
+fn test_lossy_numbers() {
+    assert_eq!(String::from("1"), 1i64.to_arma().to_string());
+    assert_eq!(String::from("-1"), (-1isize).to_arma().to_string());
+    assert_eq!(String::from("1"), 1u64.to_arma().to_string());
+    assert_eq!(String::from("1"), 1usize.to_arma().to_string());
+    assert_eq!(String::from("1"), 1i128.to_arma().to_string());
+    assert_eq!(String::from("1"), 1u128.to_arma().to_string());
+}
+
 impl<T: IntoArma> IntoArma for Option<T> {
     fn to_arma(&self) -> Value {
         self.as_ref().map_or(Value::Null, IntoArma::to_arma)
@@ -293,23 +329,15 @@ where
     }
 }
 
-impl<K, S> IntoArma for std::collections::HashMap<K, Value, S>
-where
-    K: IntoArma,
-    S: std::hash::BuildHasher,
-{
-    fn to_arma(&self) -> Value {
-        self.iter()
-            .map(|(k, v)| vec![k.to_arma(), v.clone()])
-            .collect::<Vec<Vec<Value>>>()
-            .to_arma()
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn test_hashmap() {
     use std::collections::HashMap;
+    {
+        let mut map = HashMap::new();
+        map.insert("key".to_string(), Value::Number(1.0));
+        assert_eq!(map.to_arma().to_string(), r#"[["key",1]]"#.to_string());
+    }
     {
         let mut map = HashMap::new();
         map.insert("key".to_string(), "value".to_string());

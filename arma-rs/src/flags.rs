@@ -16,11 +16,19 @@ pub struct FeatureFlags {
 }
 
 impl FeatureFlags {
+    /// Create the default `FeatureFlags`, usable in const contexts
+    pub const fn new() -> Self {
+        Self {
+            context_stack_trace: false,
+        }
+    }
+
     /// Set the `context_stack_trace` flag
     pub const fn set_context_stack_trace(&mut self, value: bool) {
         self.context_stack_trace = value;
     }
 
+    /// Set the `context_stack_trace` flag, builder style
     pub const fn with_context_stack_trace(mut self, value: bool) -> Self {
         self.set_context_stack_trace(value);
         self

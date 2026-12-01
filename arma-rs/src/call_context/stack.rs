@@ -38,6 +38,15 @@ impl RawContextStackTrace {
     }
 }
 
+fn lossy_cstr(ptr: *const libc::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[derive(Debug, Clone)]
 pub struct ArmaContextStackTrace {
     pub lines: Vec<ArmaStackTraceLine>,
@@ -55,26 +64,43 @@ pub struct ArmaStackTraceLine {
 impl From<*const RawContextStackTrace> for ArmaContextStackTrace {
     fn from(raw: *const RawContextStackTrace) -> Self {
         unsafe {
-            let raw = raw.as_ref().unwrap();
+            let Some(raw) = raw.as_ref() else {
+                return Self { lines: Vec::new() };
+            };
             let lines = raw
                 .to_lines()
-                .unwrap()
+                .unwrap_or_default()
                 .iter()
                 .map(|line| ArmaStackTraceLine {
                     line_number: line.line_number,
                     file_offset: line.file_offset,
-                    source_file: CStr::from_ptr(line.source_file)
-                        .to_string_lossy()
-                        .into_owned(),
-                    scope_name: CStr::from_ptr(line.scope_name)
-                        .to_string_lossy()
-                        .into_owned(),
-                    file_content: CStr::from_ptr(line.file_content)
-                        .to_string_lossy()
-                        .into_owned(),
+                    source_file: lossy_cstr(line.source_file),
+                    scope_name: lossy_cstr(line.scope_name),
+                    file_content: lossy_cstr(line.file_content),
                 })
                 .collect();
             Self { lines }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn null_stack() {
+        let stack = ArmaContextStackTrace::from(std::ptr::null::<RawContextStackTrace>());
+        assert!(stack.lines.is_empty());
+    }
+
+    #[test]
+    fn empty_stack() {
+        let raw = RawContextStackTrace {
+            lines: std::ptr::null_mut(),
+            line_count: 0,
+        };
+        let stack = ArmaContextStackTrace::from(&raw as *const RawContextStackTrace);
+        assert!(stack.lines.is_empty());
     }
 }
